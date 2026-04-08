@@ -7,47 +7,70 @@ on:
     branches: [ "main", "master" ]
 
 env:
-  # 생성할 Docker 이미지의 이름 지정 (원하는 이름으로 변경 가능)
   IMAGE_NAME: age-prediction-api
+  DOCKER_USER: jaebbbin
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    
     steps:
       - name: Check out repository
         uses: actions/checkout@v3
 
-      # Docker 캐싱 등을 지원하도록 Buildx 설정
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v2
 
-      # GitHub Secrets에 등록된 ID/PW로 Docker Hub 로그인
       - name: Log in to Docker Hub
+        # 이 부분은 수정하지 마세요! 비밀번호는 GitHub Secrets에서 안전하게 가져옵니다.
         uses: docker/login-action@v2
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
+          username: ${{ env.DOCKER_USER }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      # Docker Hub에 업로드할 때 사용할 태그 생성 (최신 커밋 해시 및 latest 부여)
       - name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@v4
         with:
-          images: ${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.DOCKER_USER }}/${{ env.IMAGE_NAME }}
           tags: |
             type=sha,format=short
             latest
 
-      # 이미지 빌드 및 푸시
-      # 빌드 시간을 단축하기 위해 GitHub Actions 캐시를 사용
       - name: Build and push Docker image
         uses: docker/build-push-action@v4
         with:
           context: .
-          # pull_request 일때는 빌드만 하고 푸시는 하지 않음. 메인 브랜치 push 일때만 푸시 진행
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:buildcache
-          cache-to: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:buildcache,mode=max
+          cache-from: type=registry,ref=${{ env.DOCKER_USER }}/${{ env.IMAGE_NAME }}:buildcache
+          cache-to: type=registry,ref=${{ env.DOCKER_USER }}/${{ env.IMAGE_NAME }}:buildcache,mode=max
+
+  deploy:
+    name: Deploy to Self-Hosted Runner
+    needs: build-and-push
+    if: github.event_name != 'pull_request'
+    # 회원님의 PC(Self-hosted)에서 명령어가 실행되도록 지정
+    runs-on: self-hosted
+    
+    steps:
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v2
+        with:
+          username: ${{ env.DOCKER_USER }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Pull latest image
+        # 도커 허브에 방금 빌드된 최신 이미지를 회원님 컴퓨터로 다운로드
+        run: docker pull ${{ env.DOCKER_USER }}/${{ env.IMAGE_NAME }}:latest
+        
+      - name: Stop and remove old container
+        # PowerShell에서 오류나도 무시(기존에 띄워둔게 없으면 나는 오류)하고 이전 앱 종료
+        run: |
+          docker stop age-api 2> $null || $true
+          docker rm age-api 2> $null || $true
+
+      - name: Run new container
+        # 백그라운드(-d)에서 포트 열고 다운받은 새 이미지로 컨테이너 실행!
+        run: |
+          docker run -d -p 8000:8000 --name age-api ${{ env.DOCKER_USER }}/${{ env.IMAGE_NAME }}:latest
